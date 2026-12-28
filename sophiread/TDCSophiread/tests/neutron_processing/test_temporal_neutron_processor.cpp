@@ -123,6 +123,52 @@ TEST_F(TemporalNeutronProcessorTest, ProcessesHitsSuccessfully) {
   }
 }
 
+TEST_F(TemporalNeutronProcessorTest, NumbersClustersBeforeNeutronFiltering) {
+  config_.temporal.min_batch_size = 1;
+  config_.temporal.max_batch_size = 2;
+  config_.temporal.enable_deduplication = false;
+  config_.extraction.min_tot_threshold = 10;
+  std::vector<TDCHit> hits = {{100, 10, 20, 100, 20, 3},
+                              {100, 30, 20, 100, 5, 3},
+                              {101, 50, 20, 101, 20, 3},
+                              {101, 52, 20, 101, 20, 3},
+                              {102, 70, 20, 102, 20, 3}};
+
+  const auto neutrons = TemporalNeutronProcessor(config_).processHits(hits);
+  ASSERT_EQ(neutrons.size(), 3);
+  const int expected_x[] = {10, 51, 70};
+  const int expected_counts[] = {1, 2, 1};
+  for (size_t i = 0; i < neutrons.size(); ++i) {
+    EXPECT_EQ(neutrons[i].x, expected_x[i] * 8);
+    EXPECT_EQ(neutrons[i].y, 20 * 8);
+    EXPECT_EQ(neutrons[i].tof, 100 + i);
+    EXPECT_EQ(neutrons[i].n_hits, expected_counts[i]);
+  }
+  const int expected_labels[] = {0, 1, 2, 2, 3};
+  for (size_t i = 0; i < hits.size(); ++i) {
+    EXPECT_EQ(hits[i].cluster_id, expected_labels[i]);
+  }
+}
+
+TEST_F(TemporalNeutronProcessorTest, NumbersSparseClustersAcrossNoiseBatches) {
+  config_.clustering.algorithm = "graph";
+  config_.clustering.graph.min_cluster_size = 2;
+  config_.temporal.min_batch_size = 1;
+  config_.temporal.max_batch_size = 3;
+  config_.temporal.enable_deduplication = false;
+  std::vector<TDCHit> hits;
+  for (auto x : {10, 30, 31, 50, 70, 90, 110, 111}) {
+    hits.emplace_back(100, x, 20, 100, 20, 3);
+  }
+
+  const auto neutrons = TemporalNeutronProcessor(config_).processHits(hits);
+  ASSERT_EQ(neutrons.size(), 2);
+  const int expected_labels[] = {-1, 0, 0, -1, -1, -1, 1, 1};
+  for (size_t i = 0; i < hits.size(); ++i) {
+    EXPECT_EQ(hits[i].cluster_id, expected_labels[i]);
+  }
+}
+
 // Test 3: Basic performance metrics
 TEST_F(TemporalNeutronProcessorTest, ProvideBasicMetrics) {
   TemporalNeutronProcessor processor(config_);

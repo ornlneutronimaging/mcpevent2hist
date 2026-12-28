@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 
@@ -102,25 +103,29 @@ std::vector<TDCNeutron> TemporalNeutronProcessor::processHits(
     return {};
   }
 
-  // Calculate cluster ID offsets
-  calculateClusterIdOffsets(batches);
-
   // Process batches in parallel
   processBatchesParallel(batches);
 
-  // Map cluster labels back into the original hits vector so callers
-  // (and the Python bindings) can observe per-hit cluster_id values.
+  // Noise filtering can leave gaps in local labels, and extraction can
+  // reject a cluster without removing its hit labels.
+  size_t next_id = 0;
+  std::vector<int32_t> global_ids;
   for (const auto& batch : batches) {
-    if (batch.isValid() && !batch.cluster_labels.empty()) {
-      const size_t base = batch.start_index;
-      for (size_t i = 0; i < batch.cluster_labels.size(); ++i) {
-        int label = batch.cluster_labels[i];
-        if (label >= 0) {
-          hits[base + i].cluster_id = label;
-        } else {
-          hits[base + i].cluster_id = -1;
-        }
+    global_ids.assign(batch.size(), -1);
+    for (int label : batch.cluster_labels) {
+      if (label >= 0) global_ids.at(label) = 0;
+    }
+    for (auto& id : global_ids) {
+      if (id < 0) continue;
+      if (next_id > std::numeric_limits<int32_t>::max()) {
+        throw std::overflow_error("Cluster ID exceeds the TDCHit range");
       }
+      id = static_cast<int32_t>(next_id++);
+    }
+    for (size_t i = 0; i < batch.cluster_labels.size(); ++i) {
+      const int label = batch.cluster_labels[i];
+      hits[batch.start_index + i].cluster_id =
+          label < 0 ? -1 : global_ids[label];
     }
   }
 
@@ -166,8 +171,6 @@ void TemporalNeutronProcessor::processBatchesParallel(
              ++batch_idx) {
           auto& batch = batches[batch_idx];
 
-          // FIXED - Create state inside TBB loop (per-thread, released
-          // immediately)
           batch.initializeResults();
           batch.clustering_state = algorithms.clusterer->createState();
 
@@ -195,32 +198,9 @@ void TemporalNeutronProcessor::processSingleBatch(
   algorithms.clusterer->cluster(batch.begin(), batch.end(),
                                 *batch.clustering_state, batch.cluster_labels);
 
-  // Apply cluster ID offset for global uniqueness
-  if (batch.cluster_id_offset > 0) {
-    for (int& label : batch.cluster_labels) {
-      if (label >= 0) {
-        label += batch.cluster_id_offset;
-      }
-    }
-  }
-
   // Extract neutrons from the main batch range
   batch.neutron_results = algorithms.extractor->extract(
       batch.begin(), batch.end(), batch.cluster_labels);
-}
-
-void TemporalNeutronProcessor::calculateClusterIdOffsets(
-    std::vector<HitBatch>& batches) {
-  int current_offset = 0;
-
-  for (auto& batch : batches) {
-    batch.cluster_id_offset = current_offset;
-
-    // Estimate clusters based on hit density
-    // Conservative estimate: 1 cluster per 10 hits
-    size_t estimated_clusters = (batch.size() / 10) + 1;
-    current_offset += static_cast<int>(estimated_clusters);
-  }
 }
 
 std::vector<TDCNeutron> TemporalNeutronProcessor::collectNeutronResults(

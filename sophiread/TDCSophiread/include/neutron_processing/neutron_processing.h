@@ -222,11 +222,6 @@ class TemporalNeutronProcessor : public INeutronProcessor {
   std::vector<TDCNeutron> deduplicateNeutrons(std::vector<TDCNeutron> neutrons);
 
   /**
-   * @brief Calculate cluster ID offsets for batches
-   */
-  void calculateClusterIdOffsets(std::vector<HitBatch>& batches);
-
-  /**
    * @brief Update performance statistics after processing
    */
   void updateStatistics(size_t hits_processed, size_t neutrons_found,
