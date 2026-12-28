@@ -32,8 +32,26 @@ def test_rejects_strided_hits_without_modifying_parent(process, hits, selection)
 
 @pytest.mark.parametrize("dtype", [[("wrong", "V20")], [("tof", "u4")], "u4"])
 def test_rejects_wrong_dtype(process, dtype):
-    with pytest.raises(tdc.TDCProcessingError, match=r"np\.ascontiguousarray"):
+    with pytest.raises(tdc.TDCProcessingError, match="TDCHit.*by name") as error:
         process(np.zeros(4, dtype=dtype))
+    assert "np.ascontiguousarray" not in str(error.value)
+
+
+def test_copy_reordered_fields_by_name_preserves_positions(process, hits):
+    names = ["tof", "y", "x", "timestamp", "tot", "chip_id", "cluster_id"]
+    dtype = np.dtype([(name, hits.dtype[name]) for name in names], align=True)
+    reordered = np.empty(hits.shape, dtype=dtype)
+    for name in names:
+        reordered[name] = hits[name]
+    with pytest.raises(tdc.TDCProcessingError, match="by name"):
+        process(reordered)
+
+    restored = np.empty_like(hits)
+    for name in restored.dtype.names:
+        restored[name] = reordered[name]
+    neutrons = np.asarray(process(restored))
+    np.testing.assert_array_equal(neutrons["x"], [80, 252, 400])
+    np.testing.assert_array_equal(neutrons["y"], [160, 160, 160])
 
 
 def test_rejects_read_only_hits(process, hits):

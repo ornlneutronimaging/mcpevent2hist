@@ -116,8 +116,8 @@ static TDCNeutronView processHitInput(TemporalNeutronProcessor& processor,
     auto array = input.cast<py::array>();
     if (!array.dtype().equal(py::dtype::of<TDCHit>())) {
       throw TDCProcessingError(
-          "Expected the TDCHit dtype from np.asarray(process_tpx3(...)). "
-          "Use np.ascontiguousarray with that dtype.");
+          "Expected the TDCHit dtype. Pass the original TDCHit array or "
+          "copy each field by name into an array with that dtype.");
     }
     if (!(array.flags() & py::array::c_style)) {
       throw TDCProcessingError(
