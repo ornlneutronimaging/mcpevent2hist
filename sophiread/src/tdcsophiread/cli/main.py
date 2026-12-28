@@ -8,7 +8,6 @@ Replaces C++ CLI applications with more maintainable Python implementation.
 
 import argparse
 import json
-import math
 import os
 import sys
 import time
@@ -240,8 +239,12 @@ Examples:
         if 'tdc_frequency_hz' in timing:
             frequency = timing['tdc_frequency_hz']
             if (type(frequency) not in (int, float)
-                    or not math.isfinite(frequency) or frequency <= 0):
+                    or not 0 < frequency <= sys.float_info.max):
                 parser.error('TDC frequency must be a finite positive number in Hz')
+            period_ticks = (1.0 / frequency) * 1e9 / 25
+            if not 1 <= period_ticks + 0.5 < 2**32:
+                parser.error('TDC frequency must give a rounded period of '
+                             '1 to 4294967295 ticks (25 ns each)')
         config = tdcsophiread.DetectorConfig.from_json(config_dict)
         if args.verbose and args.config:
             print(f"🔧 Using custom configuration from {args.config}")

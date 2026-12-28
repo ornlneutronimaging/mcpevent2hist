@@ -45,6 +45,8 @@ def run_cli(tmp_path, monkeypatch):
         (30, None, 30, 900_000),
         (45, 30, 30, 900_000),
         (30, 60, 60, 233_333),
+        (None, 80_000_000, 80_000_000, 899_999),
+        (40_000_000 / (2**32 - 1), None, 40_000_000 / (2**32 - 1), 900_000),
     ],
 )
 def test_frequency(run_cli, streaming, config_hz, option_hz, expected_hz, expected_ticks):
@@ -54,7 +56,9 @@ def test_frequency(run_cli, streaming, config_hz, option_hz, expected_hz, expect
 
 
 @pytest.mark.parametrize("source", ["config_hz", "option_hz"])
-@pytest.mark.parametrize("invalid", [0, -1, float("inf"), float("-inf"), float("nan")])
+@pytest.mark.parametrize(
+    "invalid", [0, -1, float("inf"), float("-inf"), float("nan"), 0.001, 1e9]
+)
 def test_invalid_frequency(run_cli, source, invalid, capsys):
     with pytest.raises(SystemExit) as error:
         run_cli(**{source: invalid})
