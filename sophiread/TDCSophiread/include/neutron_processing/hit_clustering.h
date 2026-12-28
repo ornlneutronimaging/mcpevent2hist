@@ -145,8 +145,7 @@ struct HitBatch {
   // Neutron extraction results
   std::vector<TDCNeutron>
       neutron_results;    ///< Extracted neutrons from this batch
-  int cluster_id_offset;  ///< Offset for cluster IDs (for unique IDs across
-                          ///< batches)
+  int cluster_id_offset;  ///< Unused. Retained for binary compatibility.
 
   /**
    * @brief Default constructor
