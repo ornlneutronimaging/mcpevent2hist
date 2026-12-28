@@ -166,16 +166,10 @@ class INeutronProcessor {
 /**
  * @brief Temporal batching neutron processor with parallel execution
  *
- * Advanced implementation that uses statistical temporal analysis to create
- * optimal batches for parallel processing. Each worker thread has its own
- * algorithm instances for true parallel execution without synchronization.
- *
- * Processing phases:
- * 1. Analyze hit distribution to determine optimal batch boundaries
- * 2. Create temporal batches with appropriate overlaps and cluster ID offsets
- * 3. Process batches in parallel using worker pool
- * 4. Aggregate results with deduplication in overlap regions
- * 5. Optionally map cluster labels back to hits for diagnostics
+ * Workers cluster hits and extract neutrons in fixed-size, non-overlapping
+ * batches. After parallel processing, the processor assigns global cluster
+ * IDs to hits in batch order, preserves -1 for unclustered hits and optionally
+ * deduplicates the collected neutrons.
  */
 class TemporalNeutronProcessor : public INeutronProcessor {
  private:
