@@ -102,6 +102,49 @@ class TDCNeutronView {
   size_t size() const { return data.size(); }
 };
 
+static TDCNeutronView processHitInput(TemporalNeutronProcessor& processor,
+                                      const py::object& input,
+                                      size_t start_offset = 0,
+                                      size_t end_offset = SIZE_MAX) {
+  std::vector<TDCHit> hits;
+  py::buffer_info buffer;
+  if (py::isinstance<std::vector<TDCHit>>(input)) {
+    hits = input.cast<std::vector<TDCHit>>();
+  } else if (py::isinstance<TDCHitView>(input)) {
+    hits = input.cast<const TDCHitView&>().data;
+  } else if (py::isinstance<py::array>(input)) {
+    auto array = input.cast<py::array>();
+    if (!array.dtype().equal(py::dtype::of<TDCHit>())) {
+      throw TDCProcessingError(
+          "Expected the TDCHit dtype. Pass the original TDCHit array or "
+          "copy each field by name into an array with that dtype.");
+    }
+    if (!(array.flags() & py::array::c_style)) {
+      throw TDCProcessingError(
+          "Hits must be C-contiguous. Use np.ascontiguousarray(hits).");
+    }
+    if (!array.writeable()) {
+      throw TDCProcessingError(
+          "Hits must be writable for cluster IDs. Use hits.copy().");
+    }
+    buffer = array.request(true);
+    hits.resize(buffer.size);
+    if (!hits.empty()) {
+      std::memcpy(hits.data(), buffer.ptr, hits.size() * sizeof(TDCHit));
+    }
+  } else {
+    throw TDCProcessingError(
+        "Hits must be vector<TDCHit>, TDCHitView, or structured numpy array");
+  }
+
+  auto neutrons = processor.processHits(hits, start_offset, end_offset);
+  if (buffer.ptr && buffer.size > 0 &&
+      hits.size() == static_cast<size_t>(buffer.size)) {
+    std::memcpy(buffer.ptr, hits.data(), hits.size() * sizeof(TDCHit));
+  }
+  return TDCNeutronView(std::move(neutrons));
+}
+
 PYBIND11_MODULE(_core, m) {
   m.doc() = "High-performance TDC-only TPX3 data processor";
 
@@ -388,63 +431,10 @@ PYBIND11_MODULE(_core, m) {
       .def(py::init<const NeutronProcessingConfig&>(), py::arg("config"),
            "Create processor with custom configuration")
 
-      // Main zero-copy processing interface
-      .def(
-          "processHits",
-          [](TemporalNeutronProcessor& self, py::object hits_data,
-             size_t start_offset = 0, size_t end_offset = SIZE_MAX) {
-            // Convert input hits data and track if we need to copy back
-            std::vector<TDCHit> hits;
-            TDCHit* hit_ptr = nullptr;
-            size_t n_hits = 0;
-            bool input_was_structured_array = false;
-
-            if (py::isinstance<std::vector<TDCHit>>(hits_data)) {
-              hits = hits_data.cast<std::vector<TDCHit>>();
-            } else if (py::isinstance<TDCHitView>(hits_data)) {
-              auto hit_view = hits_data.cast<TDCHitView>();
-              hits = hit_view.data;
-            } else if (py::isinstance<py::array>(hits_data)) {
-              // Handle structured numpy array
-              auto arr = hits_data.cast<py::array>();
-              if (arr.dtype().kind() == 'V') {  // Structured array
-                py::buffer_info buf = arr.request(
-                    true);  // Request writable buffer so we can write modified
-                            // TDCHit fields back into the original NumPy array
-                            // after processing
-                if (buf.itemsize != sizeof(TDCHit)) {
-                  throw TDCProcessingError(
-                      "Numpy array itemsize does not match TDCHit size");
-                }
-                hit_ptr = static_cast<TDCHit*>(buf.ptr);
-                n_hits = buf.size;
-                input_was_structured_array = true;
-                hits.resize(n_hits);
-                std::memcpy(hits.data(), hit_ptr, n_hits * sizeof(TDCHit));
-              } else {
-                throw TDCProcessingError("Hits must be structured numpy array");
-              }
-            } else {
-              throw TDCProcessingError(
-                  "Hits must be vector<TDCHit>, TDCHitView, or structured "
-                  "numpy "
-                  "array");
-            }
-
-            // Process hits (modifies hits vector)
-            auto neutrons = self.processHits(hits, start_offset, end_offset);
-
-            // Copy modified hits back to original numpy buffer
-            if (input_was_structured_array && hit_ptr != nullptr &&
-                n_hits > 0 && hits.size() == n_hits) {
-              std::memcpy(hit_ptr, hits.data(), n_hits * sizeof(TDCHit));
-            }
-
-            return TDCNeutronView(std::move(neutrons));
-          },
-          py::arg("hits"), py::arg("start_offset") = 0,
-          py::arg("end_offset") = SIZE_MAX,
-          "Process hits using zero-copy temporal batching (high performance)")
+      .def("processHits", &processHitInput, py::arg("hits"),
+           py::arg("start_offset") = 0, py::arg("end_offset") = SIZE_MAX,
+           "Process hits using temporal batching. NumPy input must be a "
+           "writable C-contiguous TDCHit array.")
 
       // Configuration management
       .def("configure", &TemporalNeutronProcessor::configure, py::arg("config"),
@@ -495,72 +485,16 @@ PYBIND11_MODULE(_core, m) {
                 "Invalid neutron processing configuration type");
           }
 
-          // Convert input hits data (similar to legacy code but simpler)
-          std::vector<TDCHit> hits;
-          // Track whether the input was a structured numpy array so we can
-          // copy back mutated hit data (e.g. cluster_id) into the original
-          // numpy buffer before returning.
-          TDCHit* hit_ptr = nullptr;
-          size_t n_hits = 0;
-          bool input_was_structured_array = false;
-          if (py::isinstance<std::vector<TDCHit>>(hits_data)) {
-            hits = hits_data.cast<std::vector<TDCHit>>();
-          } else if (py::isinstance<TDCHitView>(hits_data)) {
-            auto hit_view = hits_data.cast<TDCHitView>();
-            hits = hit_view.data;
-          } else if (py::isinstance<py::array>(hits_data)) {
-            // Handle structured numpy array
-            auto arr = hits_data.cast<py::array>();
-            if (arr.dtype().kind() == 'V') {  // Structured array
-              // Get the buffer info to access raw data
-              py::buffer_info buf =
-                  arr.request(true);  // Request writable buffer
-              if (buf.itemsize != sizeof(TDCHit)) {
-                throw TDCProcessingError(
-                    "Numpy array itemsize does not match TDCHit size");
-              }
-
-              // Cast buffer data to TDCHit array
-              hit_ptr = static_cast<TDCHit*>(buf.ptr);
-              n_hits = buf.size;
-              input_was_structured_array = true;
-
-              // Use direct memory copy instead of loop to make a working copy
-              hits.resize(n_hits);
-              std::memcpy(hits.data(), hit_ptr, n_hits * sizeof(TDCHit));
-            } else {
-              throw TDCProcessingError(
-                  "Hits must be structured numpy array (use process_tpx3 or "
-                  "hits_to_numpy_view)");
-            }
-          } else {
-            throw TDCProcessingError(
-                "Hits must be vector<TDCHit>, TDCHitView, or structured numpy "
-                "array");
-          }
-
-          // Process using zero-copy interface
           TemporalNeutronProcessor processor(config);
-          auto neutrons = processor.processHits(hits);
-
-          // If the original input was a structured numpy array, copy any
-          // mutated hit data (for example cluster_id) back into the
-          // original numpy buffer so Python-visible `hits['cluster_id']`
-          // is updated.
-          if (input_was_structured_array && hit_ptr != nullptr && n_hits > 0 &&
-              hits.size() == n_hits) {
-            std::memcpy(hit_ptr, hits.data(), n_hits * sizeof(TDCHit));
-          }
-
-          auto result = TDCNeutronView(std::move(neutrons));
-          return result;
+          return processHitInput(processor, hits_data);
         } catch (const std::exception& e) {
           throw TDCProcessingError("Failed to process hits to neutrons: " +
                                    std::string(e.what()));
         }
       },
       py::arg("hits"), py::arg("config") = py::none(),
-      "Process hits to neutrons using zero-copy temporal processor");
+      "Process hits to neutrons. NumPy input must be a writable C-contiguous "
+      "TDCHit array.");
 
   // TDCProcessor::StreamingResult structure
   py::class_<TDCProcessor::StreamingResult>(m, "StreamingResult")
