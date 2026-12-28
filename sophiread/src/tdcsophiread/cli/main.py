@@ -8,6 +8,7 @@ Replaces C++ CLI applications with more maintainable Python implementation.
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -173,8 +174,8 @@ Examples:
     # Configuration arguments
     parser.add_argument('-c', '--config',
                        help='JSON configuration file (default: VENUS detector)')
-    parser.add_argument('--tdc-frequency', type=float, default=60.0,
-                       help='TDC frequency in Hz (default: 60.0)')
+    parser.add_argument('--tdc-frequency', type=float,
+                       help='Override the configured TDC frequency in Hz (default: 60.0)')
     parser.add_argument('--disable-tdc-correction', action='store_true',
                        help='Disable missing TDC correction')
 
@@ -227,10 +228,22 @@ Examples:
                 print(f"📁 Created output directory: {output_dir}")
 
     # Load configuration
-    if args.config:
-        config_dict = validate_config_file(args.config)
+    if args.config or args.tdc_frequency is not None:
+        config_dict = validate_config_file(args.config) if args.config else {'detector': {}}
+        if not isinstance(config_dict.get('detector'), dict):
+            parser.error('Configuration must contain a detector object')
+        timing = config_dict['detector'].setdefault('timing', {})
+        if not isinstance(timing, dict):
+            parser.error('Detector timing must be an object')
+        if args.tdc_frequency is not None:
+            timing['tdc_frequency_hz'] = args.tdc_frequency
+        if 'tdc_frequency_hz' in timing:
+            frequency = timing['tdc_frequency_hz']
+            if (type(frequency) not in (int, float)
+                    or not math.isfinite(frequency) or frequency <= 0):
+                parser.error('TDC frequency must be a finite positive number in Hz')
         config = tdcsophiread.DetectorConfig.from_json(config_dict)
-        if args.verbose:
+        if args.verbose and args.config:
             print(f"🔧 Using custom configuration from {args.config}")
     else:
         config = tdcsophiread.DetectorConfig.venus_defaults()
